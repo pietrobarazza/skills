@@ -1,0 +1,8 @@
+{
+  "name": "figma-to-code-scripts",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "kiwi-schema": "^0.5.0"
+  }
+}
