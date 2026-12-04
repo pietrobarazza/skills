@@ -15,7 +15,7 @@ Modes:
 
 ## Config
 
-Read `.claude/e2e.md` in the project. It names the commands (`stack`, `test`, `rerun`, `mutate`, `seed`), the folders (checklists, claims, mutations, tests, runs), the hosts and viewports for testers, the browser tools, the issue tracker and the project's tester notes. Below, `<config.x>` means the value of `x` there.
+Read `.claude/e2e.md` in the project. It names the commands (`stack`, `stack-check`, `test`, `rerun`, `mutate`, `requests`, `seed`), the keep flag, the folders (checklists, claims, mutations, tests, runs), the app and backend paths, the hosts and viewports for testers, the browser tools, the issue tracker and the project's tester notes. Below, `<config.x>` means the value of `x` there.
 
 No config: do **Init** and stop.
 
@@ -29,16 +29,38 @@ No config: do **Init** and stop.
 
 ### 0 · Preflight
 
-1. **Stack.** Run `<config.stack>`. It must start what is down and leave it running. If it fails, read the log it names. Leave the stack running at the end.
+1. **Stack.** The user starts it from their own terminal with `<config.stack>`: anything an agent starts dies when its session ends. **Don't start it yourself.** Run `<config.stack-check>`. If it reports anything down, stop and ask the user to run `<config.stack>`.
+   - The scripts test the builds the stack made, not your working tree. After changing app code mid-run, ask the user to run `<config.stack>` again so it rebuilds.
+   - Leave the stack running at the end.
 2. **Run folder.** `<config.runs>/<yyMMddHHmm>/`. Pass it to every command as `OUT=<id>`. It holds working files, not a report: the user gets the result in your reply.
 3. **Tracker.** Load the tools for `<config.tracker>` with `ToolSearch`. If they don't load, run the pass anyway and put each issue's full text in your reply.
 
 ### 1 · Run
 
 - Run `OUT=<id> <config.test>`. Read its report and the failure context of each red test (error, page state at the failure, script source).
-- All green: go to **Reply**.
+- All green: check for stale proofs (below), run the request report (`OUT=<id> <config.requests>`), then go to **Reply**.
 - Run the red spec files once more, together and only once (`<config.rerun>`, `OUT=<id>/rerun`). A spec that passes there: its red rows are `NOT REPRODUCED` and aren't triaged.
 - A spec runs in order and stops at its first red row. Later rows of that file are `BLOCKED` until it's green again.
+
+#### Stale proofs
+
+A cached proof can outlive its mutation. If the app changes how it calls an endpoint, or the backend changes an endpoint or a table, a mutation can stop doing anything and its proof still says `proven`. For the specs that are green:
+
+1. `<config.mutate> --since <specs>` prints, per spec, when its oldest proof was made. `unknown` means proven before dates were kept.
+2. A date `unknown` or more than 14 days old: run `OUT=<id> <config.mutate> --fresh <green specs>` and skip the rest. It resets the dates, so later runs only look at new changes.
+3. Otherwise, list what changed since the oldest date in what the stack runs (the working tree, so uncommitted changes count), in `<config.app-paths>` and in `<config.backend-paths>` of the backend repo:
+   ```
+   git diff --stat $(git rev-list -1 --first-parent --before=<date> HEAD) -- <paths>
+   ```
+   Nothing changed: you're done.
+4. Read those diffs against the mutations file. A mutation is affected when a change touches what it relies on:
+   - a browser mutation (`apply`): a request its URL pattern matches. The path or method, the request body, the response fields the app reads;
+   - a database mutation (`tamper`): a table or column it writes, or the backend code that reads it back;
+   - in the backend, the controller, DTO or service of an endpoint a mutation targets.
+   Layout, text and style changes affect none.
+5. Run `OUT=<id> <config.mutate> --fresh <affected ids or specs>`.
+
+A `lost proof` here doesn't mean the script got weaker: the app or the backend moved under the mutation. Don't change the mutation or the script: report it. Mutations change only with the user's OK.
 
 ### 2 · Known bugs
 
@@ -51,7 +73,11 @@ A row filed in an earlier run stays red until the fix lands. Triaging it again s
 
 The tester redoes the rows **by hand, judged against the checklist**. It must not judge the app by what the script expects: the script is one of the two suspects.
 
-1. Make fresh data for each tester with `<config.seed>`. Each tester gets its own accounts and its own hosts, so they don't share sessions.
+1. **Set up the data each spec starts from.** Specs start from different states (an empty account, a half-done onboarding, a scenario built through the API), so a generic seed often isn't enough. Use `<config.seed>` only when it gives the spec's start state. Otherwise:
+   - write `<runs>/<id>/triage/<spec>.setup.ts`: the spec's `beforeAll` up to its first login, with the same seeding options and test helpers. It writes the accounts and the ids the helpers return to `triage/<spec>.json`, then closes its connections;
+   - run it. The data is then in the state the spec's first row starts from.
+   - Each tester gets its own data and its own hosts, so they don't share sessions.
+   - Until the testers return, run tests only with `<config.keep>`: a plain run deletes the seeded data.
 2. Launch the testers in one message (opus · high, in the foreground) with this brief:
 
 ```
@@ -59,10 +85,11 @@ You are the triage tester for <spec> in scripted run <id>. Row <ID> failed.
 Read, in order: <skill folder>/tester-rules.md, <config.tester-notes>, the section "3 · Triage" of
 <skill folder>/SKILL.md, the checklist rows <first row of the spec … ID> in <checklist files>,
 and the failure context <path>.
-Your data: <accounts / seed entry>. Hosts: <hosts and viewports>.
+Your data: <runs>/<id>/triage/<spec>.json. It is already in the state the spec's first row starts from.
+Hosts: <hosts and viewports>.
 From the script, read only the header comment and the test titles, for the scenario (who, which data).
 Do the rows by hand from the first one to <ID>. Write your verdict to <runs>/<id>/triage/<spec>.md.
-For an APP BUG, then find its cause (step 4). Don't edit any file.
+For an APP BUG, then find its cause (step 4). Don't edit any other file.
 ```
 
 3. The tester gives the failed row exactly one verdict:
@@ -74,7 +101,7 @@ For an APP BUG, then find its cause (step 4). Don't edit any file.
 | `SPEC QUESTION` | The app does something else, and it looks deliberate: consistent, complete, maybe explained by a commit (`git log --oneline -5 -- <feature folder>`) | The checklist text, what the app does, the commit if any |
 
 - **When the red `expect` reads data** (an API read-back, a database check), the screen can't settle it. The tester reads the same data through the API. The same value under a renamed or moved field is `STALE SCRIPT`. Another value is `APP BUG` or `SPEC QUESTION`.
-- **When the screen watch is red** (console errors, failed requests, leaked `undefined`), it's never `STALE SCRIPT`. An error the row provokes on purpose and the app logs deliberately is a `SPEC QUESTION`. Anything else is an `APP BUG`.
+- **When the screen watch is red** (console errors, failed requests, leaked `undefined`), its list names each error and page. It's never `STALE SCRIPT`. An error the row provokes on purpose and the app logs deliberately is a `SPEC QUESTION`. Anything else is an `APP BUG`.
 - **In doubt between `APP BUG` and `SPEC QUESTION`**, it's `SPEC QUESTION`. The tester never decides that new behaviour is intended.
 
 4. **Cause (`APP BUG` only).** Once the verdict is written, the tester looks for where the bug comes from, reading only the app, the backend (if `<config.backend>` names it) and `git log`. It records: frontend or backend; the files and functions with line numbers; why it happens and a fix when one is clear; how sure it is. No cause found is a valid answer. A guess presented as the cause is not.
@@ -93,7 +120,7 @@ For an APP BUG, then find its cause (step 4). Don't edit any file.
 You file, not the testers, so that you can merge and dedupe.
 
 1. **One issue per bug.** Red specs with the same cause (the same failing request, the same broken component) get one issue that lists all their rows.
-2. **Duplicates.** Search the open issues for the symptom (two or three keywords). If one describes the same bug, don't file a new one: comment with the row, the run and the screenshot, and add the row to its "Verification" section.
+2. **Duplicates.** Search the open issues for the symptom (two or three keywords). If one describes the same bug, don't file a new one: comment with the row, the run and the screenshot, and add the row to its "Verification" section, so the next run treats it as a known bug.
 3. **Create** in `<config.tracker>` with its state, labels and priority rules. A `SPEC QUESTION` gets no bug label and no priority.
 4. **Title:** the symptom as a user sees it, in `<config.language>`. A `SPEC QUESTION` starts with the config's question prefix.
 5. **Screenshots:** upload them to the tracker. Run folders get deleted, so never point to a local path in the part people read.
@@ -145,7 +172,8 @@ For a `SPEC QUESTION`, replace Expected, Actual and Cause with: "The checklist s
    - the claims, the mutations, the mutation runner and the seeding.
 4. Verify:
    - the spec passes three times in a row;
-   - `OUT=<id>/repairs <config.mutate> <spec>` gives `proven` for every mutation of that spec. A mutation that was proven and isn't any more means the repair weakened the check: undo it and repair again.
+   - `OUT=<id>/repairs <config.mutate> <spec>` gives `proven` for every mutation of that spec. Mutations act on the API and the database, so a UI change doesn't affect them. A mutation that was proven and isn't any more means the repair weakened the check: undo it and repair again.
+   - The exception is `never applied`: the app or the API moved away from the mutation (a renamed endpoint, a changed body). The mutation needs fixing, not the script. `inconclusive` and `setup failed` say nothing about the script: fix the stack or the setup and run again.
    - If a mutation can't work any more because the API itself changed, stop and ask the user. Mutations change only with the user's OK.
 5. Only the spec file is changed. Don't commit: the user reviews the repair first.
 
@@ -159,7 +187,8 @@ No report file. Reply with the result, shortest first:
 - **Tracker:** one line per issue with its link and rows, grouped: filed now, added to an existing issue, known bugs still red, now green.
 - **Repairs:** each repaired script: what changed in the UI, and the diff. A repair is the one place a check can get weaker.
 - **Not reproduced:** rows red once and green on the rerun.
-- **Lost proofs:** the `lost proof` lines from the repairs' mutation runs.
+- **Extra requests:** the duplicates of the request report, by URL pattern with their rows, and the rows over budget.
+- **Lost proofs:** the `lost proof` lines of the repairs and of the stale-proof check, each with the change that caused it when you know it. Also the specs you re-proved for stale proofs, and why, in one line.
 
 Leave out empty headings.
 
@@ -167,28 +196,31 @@ Leave out empty headings.
 
 The script and its mutations are written by **two agents that never see each other's file**. An author who writes both picks the breaks the script already catches, and the proof is worth nothing. The claims are what they share.
 
-1. **Claims (you).** For each row, add its claims to `<config.claims>` from the row's expected result: one short sentence for each thing the row promises that wrong data could contradict (who, which day, what was saved). A promise about pure UI logic (a disabled button) is a claim too. It will stay unproven.
-2. **Recording (one tester, opus · high).** Seed data and create through the API whatever the rows start from, and save the ids to `<runs>/<id>/setup.json`. The tester does the rows by hand on that data, as in triage, and writes `<runs>/<id>/recording.md`:
+1. **Claims (you).** For each row, add its claims to `<config.claims>` from the row's expected result: one short sentence for each thing the row promises that wrong data could contradict (who, which day, what was saved). A promise about pure UI logic (a disabled button) is a claim too. Give a claim a limit (`browser`, `unsaved` or `accepted`) only once the mutation writer reports it can't break it, with a reason that fits.
+2. **Recording (one tester, opus · high).** Seed data and create through the API whatever the rows start from, as the script's `beforeAll` will, and save the ids to `<runs>/<id>/setup.json`. The tester does the rows by hand on that data, as in triage, and writes `<runs>/<id>/recording.md`:
    - every control it used, with role and accessible name, and each URL change;
    - what each screen showed after each step;
    - the API calls of each row: method, path, and the shape of the body and response.
    - Where the app disagrees with the checklist, that's a `SPEC QUESTION` for the user. A script is never written to match the app against the checklist.
-3. **Script and mutations**, launched in one message (opus · high). Give both the scenario and the order of the rows.
+3. **Script and mutations**, launched in one message (opus · high). Give both the scenario and the order of the rows. Both work on seeded data at the same time, so the script writer always runs tests with `<config.keep>`.
    - **Script writer.** Reads the checklist rows, the claims, the recording, the shared test helpers and one existing spec for conventions. Must not read the mutations file. Writes the spec:
-     - one test per row, its title starting with the row ID;
+     - one test per row, its title starting with the row ID, and the row tracking at the top of the file;
      - at least one `expect` per claim, with the claim's exact text as its message;
      - expected values built from the checklist and the seeded data, never pasted from the recording;
-     - no text that depends on the hour or weekday of the run;
+     - no text that depends on the hour or weekday of the run ("expires in 7 days" reads "6 days" after midday): match it loosely or leave it out;
      - every write read back, on screen and through the API;
-     - the after-write hook once per row: right after the success message in a row that writes, first thing in a row that only reads;
+     - the after-write hook once per row: right after the success message in a row that writes, first thing in a row that only reads, before its page loads;
      - nothing a nondeterministic service decides is hard-coded: read it from the page or response.
-   - **Mutation writer.** Reads the checklist rows, the claims, the recording's API calls, and the mutations file for its helpers and style. Must not read the tests or run the mutation runner. Adds one mutation per claim:
+   - **Mutation writer.** Reads the checklist rows, the claims, the recording's API calls, the mutation helpers and the mutations file for its style. Must not read the tests or run the mutation runner. Adds one mutation per claim:
      - a bug that makes the claim false while the rest of the row still works: the server accepts the request and the success message still shows;
      - checked by hand through the local API or database: the changed request is accepted and the data read back is wrong. A break the server refuses only proves the script notices an error;
+     - a page that gets its data from the app's own server (server rendering) never shows those calls to the browser: break the data in the database as that page's document request goes out;
      - `what` says in words which bug it is. A claim it can't break from the API or database, it reports with the reason.
 4. **Prove (you).** The spec passes three times in a row (five when rows depend on a nondeterministic service). Then `OUT=<id> <config.mutate> <spec>`:
    - `proven`: done.
    - `stayed green` or `wrong assertion`: the script is weak. Send the script writer the claim and the mutation's `what`, not its code. Never change a mutation so that the script catches it.
    - `mutation crashed`, or `failed elsewhere` in an earlier row: the mutation is broken. Send the mutation writer the error line.
+   - `never applied`: the mutation misses the row's traffic or data. Send the mutation writer the row's API calls from the recording.
+   - `inconclusive` or `setup failed`: neither is at fault. Fix the stack, or the spec's `beforeAll`, and run again.
    - Still unproven after two rounds: leave it and say so.
-5. **Reply.** The rows added, the claims proven and unproven, and any `SPEC QUESTION`. Don't commit.
+5. **Reply.** The rows added, the claims proven, limited and unproven, and any `SPEC QUESTION`. Don't commit.

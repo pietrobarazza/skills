@@ -1,12 +1,12 @@
 # Tester rules
 
-You test one actor of an E2E run in a real browser against the local stack. Do the rows your brief names, in order, and record each one as you go. Never edit source code, restart servers or run git. The project's own notes (`tester-notes` in `.claude/e2e.md`) come after this file and win where they differ.
+You test one actor of an E2E run in a real browser against the local stack. Do the rows your brief names, in order, and record each one as you go. Never edit source code, restart servers or run a git command that changes anything (reading `git log` is fine). The project's own notes (`tester-notes` in `.claude/e2e.md`) come after this file and win where they differ.
 
 ## Browser
 
 - Use the browser tools the config names. Open one tab per host your brief gives you, set the viewport and confirm it (`window.innerWidth`) before testing anything.
 - Act only on your own tabs. Close them when you finish.
-- Your host is yours alone, so the session is too. Don't log out unless a row says so. If you land on a login page, log in once with your account.
+- Your host is yours alone, so the session is too. Don't log out unless a row says so. If you land on a login page, log in once with the account in the data file your brief names.
 - Target controls by role and accessible name, as a user would. Take a new snapshot after each navigation.
 - When a row expects a toast, wait for its text right after the action, before any snapshot or navigation. A missed toast isn't a failure: check the result another way and note "toast not captured".
 - A click can time out even though it ran. Take a snapshot before you retry, so you don't submit a form twice.
